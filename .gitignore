@@ -1,5 +1,10 @@
 __pycache__/
+.local-backups/
 *.py[cod]
 peoplehub.sqlite3
 peoplehub.sqlite3-shm
 peoplehub.sqlite3-wal
+*.sqlite3-journal
+.env
+.env.*
+!.env.example

@@ -1,28 +1,35 @@
-# PeopleHub HRMS — Local Backend
+# PeopleHub HRMS - Local Backend
 
 ## Start PeopleHub
 
-1. Open a terminal in this folder.
-2. Run `python3 server.py`.
+1. Open PowerShell in this folder.
+2. Run `python server.py`.
 3. Open `http://127.0.0.1:8765` in your browser. Keep the terminal open while using PeopleHub.
-4. PeopleHub opens directly without sign-in. Press Ctrl+C in the terminal to stop the server.
+4. On first start, create the administrator account. Use a password with at least 12 characters and save the one-time recovery code somewhere private. Later visits require your account email and password.
+5. Press Ctrl+C in the terminal to stop the server.
 
-The backend uses only Python's standard library. No build step, package install, or external service is required. The SQLite database file `peoplehub.sqlite3` is created next to `server.py` on first start.
+The backend uses only Python's standard library. The SQLite database file `peoplehub.sqlite3` is created next to `server.py` on first start. Existing databases are upgraded without replacing the saved application state. The existing administrator is migrated to the Admin role; the password hash is rehashed after the first successful login.
 
-## Verify local persistence
+## Roles and API
 
-Run `python -m unittest -v test_peoplehub` to exercise the local API, profile and employee state updates, invalid-save handling, and persistence across a server restart using a temporary test database.
+- Admin can read and update HRMS data and create, update, disable, and delete accounts from the User access screen and authenticated `/api/users` API.
+- HR can manage employee, attendance, and leave data, but cannot manage accounts or administrator settings.
+- Employee accounts are linked by an administrator to one active employee record. They can view only their own profile, attendance, and leave history, and submit their own leave requests.
+
+Backend role checks protect API routes even if the frontend is modified. The `/api/auth/status` route reports only setup and current-session status. Protected data routes require a valid server-side session.
+
+## Verify
+
+Run `python -m unittest -v test_peoplehub` to exercise authentication, authorization, input validation, session behavior, leave-request scoping, and migration of an existing account and data.
 
 ## What is stored
 
-PeopleHub serves the existing `index.html` and uses a same-origin JSON API. Profile data, employee records, attendance, leave requests, settings, and activity are stored in SQLite on this computer. The app can migrate existing `peoplehub-hrms-demo-v2` browser data if that storage belongs to this same `http://127.0.0.1:8765` origin. Data saved by an earlier `file://` launch is isolated by the browser and is not automatically visible to the server; it remains in that browser storage. Employee CRUD and profile changes are saved to the server.
+Passwords and recovery codes are stored as salted PBKDF2 hashes, never as plaintext. Session identifiers are generated randomly; only their hashes are stored in SQLite. The database also stores account roles, profile data, employee records, attendance, leave requests, settings, and activity. A migrated legacy account remains in its original table as an untouched migration backup.
 
-This local portfolio version does not require an account or sign-in. The server binds to `127.0.0.1` and accepts local app requests without a session.
+## Vercel portfolio demo
 
-## Deploying the portfolio demo
-
-On hosted static deployments such as Vercel, the frontend automatically uses browser local storage instead of the local Python server. Changes stay in that visitor's browser and do not sync across people or devices. This mode is for demonstration only; do not enter real employee information. The local SQLite backend is not deployed by this mode.
+Vercel serves the frontend as a public sample demo. It uses sample data and browser local storage; it does not use this Python API or SQLite file. Visitors do not share data, and changes do not sync across devices. Do not enter real employee information in the hosted demo.
 
 ## Scope and limitations
 
-This is a single-computer local backend bound to `127.0.0.1`. It is not accessible to other computers, does not provide cloud backups, and is not production hardened. Do not store real employee personal data. A biometric or punch machine is not connected; device integration needs the selected machine's model and vendor API or SDK. A hosted server and stronger operational security are required for multi-user, remote, or production use.
+This is a single-computer local backend bound to `127.0.0.1`. It is not production hardened and has no automated backups, monitoring, or multi-user remote deployment. Set `PEOPLEHUB_COOKIE_SECURE=1` when placing the server behind an HTTPS proxy that forwards secure requests. A hosted HRMS needs a persistent database and a reviewed deployment architecture. Do not store real employee personal data. Biometric or punch-machine integration is not configured.

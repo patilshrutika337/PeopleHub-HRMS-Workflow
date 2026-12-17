@@ -1,10 +1,33 @@
-# PeopleHub-HRMS-Workflow
-A human resources management demo for employee records, attendance, leave requests, and profile settings.
+# PeopleHub HRMS
+
+A Python and SQLite HR management app with server-side sessions and Admin, HR, and Employee roles.
 
 ## Run locally
 
-Run `python server.py` and open `http://127.0.0.1:8765`. The Python standard-library server stores data in a local SQLite database. See [README.txt](README.txt) for details.
+```powershell
+python server.py
+```
 
-## Deploy on Vercel
+Open <http://127.0.0.1:8765>. On a fresh database, create the first Admin account. Passwords must be at least 12 characters. Save the one-time recovery code somewhere private. Later visits require that account's email and password.
 
-Vercel serves the app as a browser based demo. It saves changes in the current browser's local storage, so they are not shared with other visitors and do not sync across devices. The hosted demo does not use the local Python server or SQLite database. Do not enter real employee information.
+To run the automated API and migration tests:
+
+```powershell
+python -m unittest -v test_peoplehub
+```
+
+## Roles
+
+- **Admin** can read and manage HRMS state and create, update, disable, and delete accounts from the User access screen (backed by the authenticated `/api/users` API).
+- **HR** can manage employee, attendance, and leave state. HR cannot manage accounts or change administrator settings.
+- **Employee** can read only their linked employee record, attendance, and leave history, and can submit their own leave requests.
+
+The existing single administrator is migrated to the Admin role on startup. The old password hash and application data are preserved; a successful login upgrades the hash to the current PBKDF2 work factor.
+
+## Vercel demo
+
+Vercel serves `index.html` as a public portfolio demo. It uses sample data and the current browser's local storage; it has no shared Python API or SQLite database. Do not enter real employee information there. The Python backend is intended to run locally. A hosted HRMS needs a persistent database and a production deployment design.
+
+## Current limits
+
+This is a local portfolio project, not a production HR platform. It binds to `127.0.0.1`, has no automated backup/restore or monitoring, and does not connect to biometric devices. Do not store real employee personal data. Review [README.txt](README.txt) for details.
