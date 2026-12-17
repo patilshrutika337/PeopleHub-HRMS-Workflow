@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+peoplehub.sqlite3
+peoplehub.sqlite3-shm
+peoplehub.sqlite3-wal
