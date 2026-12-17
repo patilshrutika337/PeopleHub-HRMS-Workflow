@@ -29,7 +29,9 @@ MAX_BODY = 8 * 1024 * 1024
 PASSWORD_ITERATIONS = 600_000
 LEGACY_PASSWORD_ITERATIONS = 310_000
 MIN_PASSWORD_LENGTH = 12
-SESSION_SECONDS = 12 * 60 * 60
+SESSION_SECONDS = int(os.environ.get("PEOPLEHUB_SESSION_IDLE_SECONDS", "43200"))
+if SESSION_SECONDS < 60:
+    raise RuntimeError("PEOPLEHUB_SESSION_IDLE_SECONDS must be at least 60.")
 LOGIN_WINDOW_SECONDS = 15 * 60
 LOGIN_MAX_FAILURES = 5
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -429,6 +431,9 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
             "default-src 'self' data:; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; "
             "img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
         )
+        renewal_cookie = getattr(self, "_renew_cookie", None)
+        if renewal_cookie:
+            self.send_header("Set-Cookie", renewal_cookie)
         super().end_headers()
 
     def send_json(self, status, payload, extra_headers=None):
@@ -524,6 +529,12 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
                    WHERE s.token_hash=? AND s.expires_at>? AND u.active=1""",
                 (token_hash, now),
             ).fetchone()
+            if row:
+                db.execute("UPDATE sessions SET expires_at=? WHERE token_hash=?", (now + SESSION_SECONDS, token_hash))
+                flags = ["HttpOnly", "SameSite=" + COOKIE_SAMESITE, "Path=/", "Max-Age=" + str(SESSION_SECONDS)]
+                if COOKIE_SECURE:
+                    flags.append("Secure")
+                self._renew_cookie = "{}={}; {}".format(COOKIE_NAME, token, "; ".join(flags))
             db.execute("DELETE FROM sessions WHERE expires_at<=?", (now,))
         return row
 
@@ -538,6 +549,7 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
             raise ApiError(HTTPStatus.FORBIDDEN, "You are not allowed to perform this action.")
 
     def issue_session(self, user_id):
+        self._renew_cookie = None
         token = secrets.token_urlsafe(32)
         token_hash = hashlib.sha256(token.encode("ascii")).digest()
         now = int(time.time())
@@ -558,6 +570,7 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
         return "{}={}; {}".format(COOKIE_NAME, token, "; ".join(flags))
 
     def clear_session(self):
+        self._renew_cookie = None
         token = self.session_token()
         if token:
             with connect_db() as db:
@@ -719,6 +732,7 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
                     "setupRequired": self.account_count() == 0,
                     "authenticated": user is not None,
                     "user": public_user(user) if user else None,
+                    "idleTimeoutSeconds": SESSION_SECONDS,
                 })
             if path == "/api/state":
                 user = self.require_session()
@@ -782,7 +796,7 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
                     user = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
                 return self.send_json(
                     HTTPStatus.CREATED,
-                    {"recoveryCode": recovery_code, "user": public_user(user)},
+                    {"recoveryCode": recovery_code, "user": public_user(user), "idleTimeoutSeconds": SESSION_SECONDS},
                     [("Set-Cookie", cookie)],
                 )
             if path == "/api/auth/login":
@@ -820,7 +834,7 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
                 cookie = self.issue_session(user["id"])
                 return self.send_json(
                     HTTPStatus.OK,
-                    {"user": public_user(user)},
+                    {"user": public_user(user), "idleTimeoutSeconds": SESSION_SECONDS},
                     [("Set-Cookie", cookie)],
                 )
             if path == "/api/auth/reset":
@@ -859,12 +873,30 @@ class PeopleHubHandler(BaseHTTPRequestHandler):
                     updated = db.execute("SELECT * FROM users WHERE id=?", (user["id"],)).fetchone()
                 return self.send_json(
                     HTTPStatus.OK,
-                    {"recoveryCode": new_code, "user": public_user(updated)},
+                    {"recoveryCode": new_code, "user": public_user(updated), "idleTimeoutSeconds": SESSION_SECONDS},
                     [("Set-Cookie", cookie)],
                 )
+            if path == "/api/auth/password":
+                user = self.require_session()
+                old_password = payload.get("currentPassword")
+                if not isinstance(old_password, str) or len(old_password) > 256 or not hmac.compare_digest(
+                    derive_secret(old_password, user["password_salt"], int(user["password_iterations"])),
+                    user["password_hash"],
+                ):
+                    raise ApiError(HTTPStatus.UNAUTHORIZED, "Current password is incorrect.")
+                new_password = require_password(payload.get("newPassword"))
+                salt = secrets.token_bytes(16)
+                with connect_db() as db:
+                    db.execute("UPDATE users SET password_salt=?,password_hash=?,password_iterations=? WHERE id=?",
+                               (salt, derive_secret(new_password, salt), PASSWORD_ITERATIONS, user["id"]))
+                    db.execute("DELETE FROM sessions WHERE user_id=?", (user["id"],))
+                cookie = self.issue_session(user["id"])
+                return self.send_json(HTTPStatus.OK, {"ok": True}, [("Set-Cookie", cookie)])
             if path == "/api/auth/logout":
+                was_authenticated = self.current_user() is not None
                 return self.send_json(
-                    HTTPStatus.OK, {"ok": True}, [("Set-Cookie", self.clear_session())]
+                    HTTPStatus.OK, {"ok": True, "wasAuthenticated": was_authenticated},
+                    [("Set-Cookie", self.clear_session())]
                 )
             if path == "/api/users":
                 actor = self.require_session()

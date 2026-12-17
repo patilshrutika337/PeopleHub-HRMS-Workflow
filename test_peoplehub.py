@@ -232,6 +232,9 @@ class PeopleHubSecurityTests(unittest.TestCase):
         with sqlite3.connect(self.db_path) as db:
             db.execute("UPDATE sessions SET expires_at=?", (int(time.time()) - 1,))
         self.assertEqual(self.client.json("/api/state")[0], 401)
+        expired_status, expired_status_body, _ = self.client.request("/api/auth/status")
+        self.assertEqual(expired_status, 200)
+        self.assertFalse(expired_status_body["authenticated"])
         status, result, _cookie = self.client.request(
             "/api/auth/login", "POST", {"email": ADMIN_EMAIL, "password": ADMIN_PASSWORD}
         )
@@ -239,6 +242,76 @@ class PeopleHubSecurityTests(unittest.TestCase):
         reusable = self.client.cookie
         self.assertEqual(self.client.json("/api/auth/logout", "POST", {})[0], 200)
         self.assertEqual(ApiClient(self.base_url, cookie=reusable).json("/api/state")[0], 401)
+
+    def test_logout_invalidates_employee_hr_and_admin_sessions_and_allows_user_switch(self):
+        self.setup_admin()
+        self.seed_state()
+        self.create_user("Harper Lee", "hr@example.test", "HR", HR_PASSWORD)
+        self.create_user("Nina Rao", "nina@example.test", "Employee", EMP_PASSWORD, employee_id=1)
+        for email, password, role in (
+            (ADMIN_EMAIL, ADMIN_PASSWORD, "Admin"),
+            ("hr@example.test", HR_PASSWORD, "HR"),
+            ("nina@example.test", EMP_PASSWORD, "Employee"),
+        ):
+            status, result, client = self.login(email, password)
+            self.assertEqual(status, 200, result)
+            old_cookie = client.cookie
+            self.assertEqual(client.json("/api/auth/status")[1]["user"]["role"], role)
+            logout_status, logout_result, clear_cookie = client.request("/api/auth/logout", "POST", {})
+            self.assertEqual(logout_status, 200, logout_result)
+            self.assertTrue(logout_result["wasAuthenticated"])
+            self.assertIn("Max-Age=0", clear_cookie)
+            self.assertIsNone(client.cookie)
+            old_session = ApiClient(self.base_url, cookie=old_cookie)
+            self.assertEqual(old_session.json("/api/state")[0], 401)
+            self.assertFalse(old_session.json("/api/auth/status")[1]["authenticated"])
+
+        # Reuse this browser jar for another account after logout; old account state is not returned.
+        status, _, browser = self.login(ADMIN_EMAIL, ADMIN_PASSWORD)
+        self.assertEqual(status, 200)
+        self.assertEqual(browser.json("/api/auth/logout", "POST", {})[0], 200)
+        status, _, _ = browser.request("/api/auth/login", "POST", {"email": "nina@example.test", "password": EMP_PASSWORD})
+        self.assertEqual(status, 200)
+        status, data = browser.json("/api/state")
+        self.assertEqual(status, 200)
+        self.assertEqual([row["id"] for row in data["state"]["employees"]], [1])
+
+    def test_password_change_rotates_current_session_and_revokes_other_sessions(self):
+        self.setup_admin()
+        status, _result, other = self.login(ADMIN_EMAIL, ADMIN_PASSWORD)
+        self.assertEqual(status, 200)
+        old_current = self.client.cookie
+        status, result, _cookie = self.client.request("/api/auth/password", "POST", {
+            "currentPassword": ADMIN_PASSWORD, "newPassword": "Changed-admin-passphrase-2027!",
+        })
+        self.assertEqual(status, 200, result)
+        self.assertEqual(self.client.json("/api/state")[0], 200)
+        self.assertEqual(other.json("/api/state")[0], 401)
+        self.assertEqual(ApiClient(self.base_url, cookie=old_current).json("/api/state")[0], 401)
+        self.assertEqual(self.login(ADMIN_EMAIL, ADMIN_PASSWORD)[0], 401)
+        self.assertEqual(self.login(ADMIN_EMAIL, "Changed-admin-passphrase-2027!")[0], 200)
+
+    def test_session_renewal_cache_headers_and_frontend_account_exit_controls(self):
+        self.setup_admin()
+        status, result = self.client.json("/api/auth/status")
+        self.assertEqual(status, 200)
+        self.assertGreaterEqual(result["idleTimeoutSeconds"], 60)
+        before = int(time.time()) + 6
+        self.assertEqual(self.client.json("/api/state")[0], 200)
+        with sqlite3.connect(self.db_path) as db:
+            expires = db.execute("SELECT expires_at FROM sessions").fetchone()[0]
+        self.assertGreater(expires, before)
+        request = Request(self.base_url + "/api/auth/status", headers={"Cookie": self.client.cookie})
+        response = urlopen(request)
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        response = urlopen(self.base_url + "/")
+        self.assertEqual(response.headers.get("Cache-Control"), "no-store")
+        html = response.read().decode("utf-8")
+        self.assertIn('data-action="signout"', html)
+        self.assertIn('data-icon="log-out"', html)
+        self.assertIn('data-action="change-password"', html)
+        self.assertIn("window.addEventListener('pageshow'", html)
+        self.assertIn("account-menu-trigger.top-profile{display:flex}", html)
 
     def test_admin_hr_and_employee_permissions_and_private_record_scoping(self):
         self.setup_admin()
@@ -296,6 +369,13 @@ class PeopleHubSecurityTests(unittest.TestCase):
         reactivated = json.loads(json.dumps(inactive))
         reactivated["employees"][0]["active"] = True
         self.assertEqual(hr.json("/api/state", "PUT", reactivated)[0], 200)
+        disabled_account["active"] = True
+        self.assertEqual(self.client.json("/api/users/" + str(nina_account["id"]), "PUT", disabled_account)[0], 200)
+        nina_status, _nina, nina_client = self.login("nina@example.test", EMP_PASSWORD)
+        self.assertEqual(nina_status, 200)
+        disabled_account["active"] = False
+        self.assertEqual(self.client.json("/api/users/" + str(nina_account["id"]), "PUT", disabled_account)[0], 200)
+        self.assertEqual(nina_client.json("/api/state")[0], 401)
         disabled_account["active"] = True
         self.assertEqual(self.client.json("/api/users/" + str(nina_account["id"]), "PUT", disabled_account)[0], 200)
         self.assertEqual(self.login("nina@example.test", EMP_PASSWORD)[0], 200)
@@ -366,12 +446,15 @@ class PeopleHubSecurityTests(unittest.TestCase):
     def test_password_recovery_rotates_code_and_secure_cookie_can_be_enabled(self):
         created = self.setup_admin()
         initial_code = created["recoveryCode"]
+        status, _other, other_session = self.login(ADMIN_EMAIL, ADMIN_PASSWORD)
+        self.assertEqual(status, 200)
         status, reset, _cookie = self.client.request("/api/auth/reset", "POST", {
             "email": ADMIN_EMAIL, "recoveryCode": initial_code,
             "password": "New-admin-passphrase-2027!",
         })
         self.assertEqual(status, 200, reset)
         self.assertNotEqual(reset["recoveryCode"], initial_code)
+        self.assertEqual(other_session.json("/api/state")[0], 401)
         self.assertEqual(self.login(ADMIN_EMAIL, ADMIN_PASSWORD)[0], 401)
         self.assertEqual(self.login(ADMIN_EMAIL, "New-admin-passphrase-2027!")[0], 200)
 

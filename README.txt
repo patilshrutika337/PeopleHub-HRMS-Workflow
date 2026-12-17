@@ -18,6 +18,8 @@ The backend uses only Python's standard library. The SQLite database file `peopl
 
 Backend role checks protect API routes even if the frontend is modified. The `/api/auth/status` route reports only setup and current-session status. Protected data routes require a valid server-side session.
 
+The account menu on every protected screen includes My Profile, Change Password, role-permitted Account Settings, and Logout. Logout confirms, invalidates the server session, clears the cookie and in-memory user data, and returns to sign-in. Sessions expire after inactivity; the default idle timeout is 12 hours. Set `PEOPLEHUB_SESSION_IDLE_SECONDS` to a value of at least 60 to configure it. Password changes and recovery reset other active sessions. Disabling an account removes its active sessions. An explicit logout ends the current browser session; other browsers remain signed in unless the password changes or the account is disabled.
+
 ## Verify
 
 Run `python -m unittest -v test_peoplehub` to exercise authentication, authorization, input validation, session behavior, leave-request scoping, and migration of an existing account and data.
