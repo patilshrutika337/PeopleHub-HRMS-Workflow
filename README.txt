@@ -19,6 +19,10 @@ PeopleHub serves the existing `index.html` and uses a same-origin JSON API. Prof
 
 This local portfolio version does not require an account or sign-in. The server binds to `127.0.0.1` and accepts local app requests without a session.
 
+## Deploying the portfolio demo
+
+On hosted static deployments such as Vercel, the frontend automatically uses browser local storage instead of the local Python server. Changes stay in that visitor's browser and do not sync across people or devices. This mode is for demonstration only; do not enter real employee information. The local SQLite backend is not deployed by this mode.
+
 ## Scope and limitations
 
 This is a single-computer local backend bound to `127.0.0.1`. It is not accessible to other computers, does not provide cloud backups, and is not production hardened. Do not store real employee personal data. A biometric or punch machine is not connected; device integration needs the selected machine's model and vendor API or SDK. A hosted server and stronger operational security are required for multi-user, remote, or production use.
